@@ -23,7 +23,9 @@ Apri http://localhost:3000 con **Chrome o Edge** (sono i browser che supportano 
 
 ## Come funziona
 
-1. `src/lib/use-speech.ts`: trascrizione `it-IT` continua, che si riavvia da sola dopo i silenzi.
+1. `src/lib/use-speech.ts`: trascrizione continua nella lingua scelta (selettore nella schermata iniziale e
+   nella barra; 12 lingue in `src/lib/languages.ts`), che si riavvia da sola dopo i silenzi. Le slide
+   vengono scritte nella stessa lingua.
 2. `src/lib/use-director.ts`: raccoglie il parlato e invia una richiesta ogni 14 parole oppure
    dopo 1,8 s di pausa. Una sola richiesta alla volta.
 3. `src/app/api/slide/route.ts`: Claude (`claude-opus-5-5`, effort `low` per la latenza) con

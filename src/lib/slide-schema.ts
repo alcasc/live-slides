@@ -12,8 +12,8 @@ export const ReferenceSchema = z.object({
 export const ImageRequestSchema = z.object({
   query: z
     .string()
-    .describe("Ricerca in inglese per Wikipedia/Wikimedia Commons: il soggetto preciso e riconoscibile, es. 'Hollywood Boulevard', 'Golden Gate Bridge', 'Ada Lovelace'"),
-  alt: z.string().describe("Descrizione breve in italiano dell'immagine"),
+    .describe("Ricerca immagini sul web, in inglese: il soggetto preciso e riconoscibile, es. 'Hollywood Boulevard at night', 'Golden Gate Bridge', 'Ada Lovelace portrait', 'Anthropic logo'"),
+  alt: z.string().describe("Descrizione breve dell'immagine, nella lingua del talk"),
   role: z
     .enum(["background", "content"])
     .describe(
@@ -56,7 +56,7 @@ export const SlideSchema = z.object({
   quote: z.string().nullable().describe("Solo per layout quote: la frase da evidenziare"),
   table: TableSchema.nullable().describe("Solo per layout table, altrimenti null"),
   image: ImageRequestSchema.nullable().describe(
-    "Immagine della slide. role=background: dietro a qualsiasi layout testuale o al layout image. role=content: layout image (immagine protagonista) oppure affiancata a statement/content/quote. null se non serve",
+    "Immagine della slide. role=background: dietro a qualsiasi layout testuale o al layout image. role=content: layout image (immagine protagonista) oppure affiancata a destra di qualsiasi altro layout. Quando aggiorni una slide che ha già un'immagine, mantienila. null se non serve",
   ),
   generated: z
     .boolean()
@@ -66,13 +66,24 @@ export const SlideSchema = z.object({
     .describe("Fonti citate ESPLICITAMENTE dall'oratore per questa slide (studi, libri, autori, report). [] se nessuna"),
 });
 
-export const SlideDecisionSchema = z.object({
+export const SlideStepSchema = z.object({
   action: z
-    .enum(["keep", "update", "new"])
+    .enum(["update", "new"])
+    .describe("update: stessa idea, arricchisci l'ultima slide. new: l'oratore è passato a un'idea nuova, nuova slide."),
+  slide: SlideSchema,
+});
+
+export const SlideDecisionSchema = z.object({
+  steps: z
+    .array(SlideStepSchema)
     .describe(
-      "keep: la slide corrente rappresenta ancora bene il discorso. update: stesso argomento, arricchisci la slide corrente. new: l'oratore è passato a un argomento nuovo.",
+      "Passi in ordine, uno per ogni periodo concluso che cambia o arricchisce le slide: di solito 0 o 1, fino a 3 se il testo nuovo copre più idee. [] se la slide corrente va ancora bene",
     ),
-  slide: SlideSchema.nullable().describe("Obbligatoria per update e new, null per keep"),
+  unfinished: z
+    .string()
+    .describe(
+      "Le ultime parole del testo nuovo che formano un periodo non ancora concluso (l'oratore sta finendo la frase), copiate così come sono; non usarle nelle slide, torneranno nella prossima richiesta. '' se il testo nuovo finisce con un periodo concluso",
+    ),
 });
 
 export type Reference = z.infer<typeof ReferenceSchema>;
@@ -82,7 +93,11 @@ export type SlideDecision = z.infer<typeof SlideDecisionSchema>;
 
 export type SlideRequest = {
   context: string;
+  /** Lingua del talk (es. "inglese"): le slide si scrivono in questa lingua. */
+  language: string;
+  /** Parlato già trasformato in slide (la parte più recente). */
   transcript: string;
+  /** Parlato non ancora trasformato in slide, compreso l'eventuale periodo rimasto in sospeso. */
   newText: string;
   current: SlideContent | null;
   history: string[];

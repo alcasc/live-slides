@@ -5,9 +5,17 @@ import type { Reference, ResolvedImage, ResolvedSource, Slide, SlideContent, Sli
 
 const MIN_WORDS = 14;
 const PAUSE_MS = 1800;
-const TRANSCRIPT_WINDOW = 1500; // caratteri di contesto recente inviati a Claude
+const TRANSCRIPT_WINDOW = 6000; // caratteri di parlato già trasformato in slide inviati come contesto
+const MAX_UNFINISHED_WORDS = 50; // oltre, il periodo "in sospeso" viene comunque considerato usato
 
 const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+/** Posizione (in caratteri) in cui iniziano le ultime `n` parole di `text`. */
+function lastWordsOffset(text: string, n: number) {
+  if (n <= 0) return text.length;
+  const starts = [...text.matchAll(/\S+/g)].map((m) => m.index ?? 0);
+  return starts[Math.max(0, starts.length - n)] ?? text.length;
+}
 
 /** Chiave stabile di un riferimento: l'etichetta normalizzata (la query può cambiare tra un update e l'altro). */
 export const sourceKey = (ref: Reference) => ref.label.trim().toLowerCase();
@@ -30,7 +38,7 @@ const toContent = (s: Slide): SlideContent => ({
 
 export type DirectorStatus = "idle" | "thinking" | "error";
 
-export function useDirector(context: string) {
+export function useDirector(context: string, language: string) {
   const [slides, setSlides] = useState<Slide[]>([]);
   // null = segue l'ultima slide; un numero = il relatore è tornato indietro.
   const [pinned, setPinned] = useState<number | null>(null);
@@ -42,12 +50,16 @@ export function useDirector(context: string) {
   const [images, setImages] = useState<Record<string, ResolvedImage>>({});
   const requestedImagesRef = useRef(new Set<string>());
 
+  // Tutto il parlato della sessione. consumedRef: fin dove è già diventato slide;
+  // sentRef: fin dove è già stato inviato (la differenza è il periodo rimasto in sospeso).
   const transcriptRef = useRef("");
-  const pendingRef = useRef(""); // testo finale non ancora inviato
+  const consumedRef = useRef(0);
+  const sentRef = useRef(0);
   const busyRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slidesRef = useRef<Slide[]>([]);
   const contextRef = useRef(context);
+  const languageRef = useRef(language);
 
   useEffect(() => {
     slidesRef.current = slides;
@@ -55,6 +67,9 @@ export function useDirector(context: string) {
   useEffect(() => {
     contextRef.current = context;
   }, [context]);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
 
   // Verifica una fonte in background: la slide appare subito, la nota si completa dopo.
   async function resolve(ref: Reference) {
@@ -75,34 +90,42 @@ export function useDirector(context: string) {
     }
   }
 
-  // Cerca l'immagine e la precarica: compare solo quando è già scaricata, niente pop-in.
+  // Cerca l'immagine sul web e la precarica: compare solo quando è già scaricata, niente pop-in.
+  // Niente immagini provvisorie: la slide aspetta quella giusta.
   async function loadImage(image: { query: string; graphic: boolean }) {
     const key = imageKey(image);
     if (requestedImagesRef.current.has(key)) return;
     requestedImagesRef.current.add(key);
     setImages((s) => ({ ...s, [key]: { status: "loading" } }));
+    let img: ResolvedImage = { status: "missing" };
     try {
       const res = await fetch(`/api/image?q=${encodeURIComponent(image.query)}${image.graphic ? "&graphic=1" : ""}`);
-      const img = (await res.json()) as ResolvedImage;
+      img = (await res.json()) as ResolvedImage;
       if (img.status === "found") {
-        await new Promise<void>((done) => {
+        const src = img.url;
+        const loaded = await new Promise<boolean>((done) => {
           const el = new Image();
-          el.onload = el.onerror = () => done();
-          el.src = img.url;
+          el.referrerPolicy = "no-referrer";
+          el.onload = () => done(true);
+          el.onerror = () => done(false);
+          el.src = src;
         });
+        // Immagine non caricabile: meglio nessuna immagine che una rotta.
+        if (!loaded) img = { status: "missing" };
       }
-      setImages((s) => ({ ...s, [key]: img }));
-    } catch {
-      setImages((s) => ({ ...s, [key]: { status: "missing" } }));
-    }
+    } catch {}
+    setImages((s) => ({ ...s, [key]: img }));
   }
 
   async function flush() {
     if (timerRef.current) clearTimeout(timerRef.current);
-    if (busyRef.current || !pendingRef.current.trim()) return;
+    const transcript = transcriptRef.current;
+    if (busyRef.current || !transcript.slice(sentRef.current).trim()) return;
 
-    const newText = pendingRef.current.trim();
-    pendingRef.current = "";
+    const from = consumedRef.current;
+    const to = transcript.length;
+    const newText = transcript.slice(from, to);
+    sentRef.current = to;
     busyRef.current = true;
     setStatus("thinking");
 
@@ -110,8 +133,9 @@ export function useDirector(context: string) {
     const last = deck.at(-1);
     const payload: SlideRequest = {
       context: contextRef.current,
-      transcript: transcriptRef.current.slice(-TRANSCRIPT_WINDOW),
-      newText,
+      language: languageRef.current,
+      transcript: transcript.slice(Math.max(0, from - TRANSCRIPT_WINDOW), from).trim(),
+      newText: newText.trim(),
       current: last ? toContent(last) : null,
       history: deck.slice(0, -1).map((s) => s.title),
     };
@@ -125,17 +149,24 @@ export function useDirector(context: string) {
       const data = (await res.json()) as SlideDecision & { error?: string };
       if (!res.ok) throw new Error(data.error ?? `Errore ${res.status}`);
 
-      const content = data.slide;
-      if (data.action !== "keep" && content) {
-        const next =
-          data.action === "update" && deck.length
-            ? [...deck.slice(0, -1), { ...content, id: deck[deck.length - 1].id }]
-            : [...deck, { ...content, id: crypto.randomUUID() }];
-        slidesRef.current = next;
-        setSlides(next);
+      // Più passi in una risposta: un discorso lungo senza pause può produrre più slide alla volta.
+      let next = deck;
+      for (const { action, slide: content } of data.steps) {
+        next =
+          action === "update" && next.length
+            ? [...next.slice(0, -1), { ...content, id: next[next.length - 1].id }]
+            : [...next, { ...content, id: crypto.randomUUID() }];
         for (const ref of content.references) resolve(ref);
         if (content.image) loadImage(content.image);
       }
+      if (next !== deck) {
+        slidesRef.current = next;
+        setSlides(next);
+      }
+      // Il periodo non ancora concluso resta da usare: tornerà all'inizio della prossima richiesta.
+      const unfinished = Math.min(wordCount(data.unfinished), wordCount(newText));
+      consumedRef.current =
+        unfinished > 0 && unfinished <= MAX_UNFINISHED_WORDS ? from + lastWordsOffset(newText, unfinished) : to;
       setError(null);
       setStatus("idle");
     } catch (e) {
@@ -144,15 +175,17 @@ export function useDirector(context: string) {
     } finally {
       busyRef.current = false;
       // Il relatore ha continuato a parlare mentre aspettavamo: si riparte subito.
-      if (wordCount(pendingRef.current) >= MIN_WORDS / 2) void flush();
+      // Conta solo il testo mai inviato, non il periodo in sospeso (eviterebbe richieste a vuoto).
+      const fresh = wordCount(transcriptRef.current.slice(sentRef.current));
+      if (fresh >= MIN_WORDS / 2) void flush();
+      else if (fresh > 0) timerRef.current = setTimeout(() => void flush(), PAUSE_MS);
     }
   }
 
   function push(text: string) {
     transcriptRef.current += ` ${text}`;
-    pendingRef.current += ` ${text}`;
     if (timerRef.current) clearTimeout(timerRef.current);
-    if (wordCount(pendingRef.current) >= MIN_WORDS) void flush();
+    if (wordCount(transcriptRef.current.slice(sentRef.current)) >= MIN_WORDS) void flush();
     else timerRef.current = setTimeout(() => void flush(), PAUSE_MS);
   }
 
@@ -167,7 +200,8 @@ export function useDirector(context: string) {
   function reset() {
     if (timerRef.current) clearTimeout(timerRef.current);
     transcriptRef.current = "";
-    pendingRef.current = "";
+    consumedRef.current = 0;
+    sentRef.current = 0;
     slidesRef.current = [];
     setSlides([]);
     requestedRef.current.clear();

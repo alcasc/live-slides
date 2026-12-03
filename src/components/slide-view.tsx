@@ -310,7 +310,7 @@ function Backdrop({ img, alt, strong }: { img: FoundImage; alt: string; strong: 
       className="absolute inset-0"
     >
       {/* eslint-disable-next-line @next/next/no-img-element -- immagini esterne dinamiche */}
-      <img src={img.url} alt={alt} className="size-full object-cover" />
+      <img src={img.url} alt={alt} referrerPolicy="no-referrer" className="size-full object-cover" />
       {strong ? (
         // Dietro a un layout di testo: velo più deciso per la leggibilità.
         <>
@@ -344,6 +344,7 @@ function Media({ img, alt, graphic, large }: { img: FoundImage; alt: string; gra
         <img
           src={img.url}
           alt={alt}
+          referrerPolicy="no-referrer"
           className={cn(
             "w-auto max-w-full object-contain",
             graphic
@@ -426,14 +427,17 @@ function FeatureImageSlide({ slide, img, sources }: { slide: Slide; img?: Resolv
         <ImageStatus img={img} />
         <Footnotes slide={slide} sources={sources} />
       </div>
-      <div className="col-span-12 md:col-span-10 md:col-start-2 lg:col-span-6 lg:col-start-6">
+      {/* Le immagini si sovrappongono nella stessa cella: un cambio d'immagine è una dissolvenza. */}
+      <div className="col-span-12 grid md:col-span-10 md:col-start-2 lg:col-span-6 lg:col-start-6">
         <AnimatePresence>
           {found && (
             <motion.div
               key={found.url}
               initial={{ opacity: 0, y: 24, scale: 0.97, filter: "blur(10px)" }}
               animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
+              exit={{ opacity: 0, transition: { duration: 0.4 } }}
               transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+              className="[grid-area:1/1]"
             >
               <Media img={found} alt={slide.image?.alt ?? slide.title} graphic={!!slide.image?.graphic} large />
             </motion.div>
@@ -443,8 +447,6 @@ function FeatureImageSlide({ slide, img, sources }: { slide: Slide; img?: Resolv
     </motion.section>
   );
 }
-
-const SIDE_IMAGE_LAYOUTS = new Set(["statement", "content", "quote"]);
 
 export function SlideView({
   slide,
@@ -461,7 +463,8 @@ export function SlideView({
   const role = slide?.image?.role ?? "background";
 
   const backdrop = !!slide?.image && role === "background" && found ? found : null;
-  const sideLayout = !!slide?.image && role === "content" && SIDE_IMAGE_LAYOUTS.has(slide.layout);
+  // Con role=content su un layout di testo l'immagine sta a destra, qualunque sia il layout.
+  const sideLayout = !!slide?.image && role === "content" && slide.layout !== "image";
   const side = sideLayout && found ? found : null;
   // Spazio riservato già mentre l'immagine carica: il testo non salta quando arriva.
   const narrow = sideLayout && img?.status !== "missing";
@@ -512,7 +515,7 @@ export function SlideView({
         )}
       </AnimatePresence>
 
-      {/* Immagine come contenuto, affiancata a destra per statement / content / quote */}
+      {/* Immagine come contenuto, affiancata a destra di qualsiasi layout di testo */}
       <AnimatePresence>
         {side && slide && (
           <motion.div

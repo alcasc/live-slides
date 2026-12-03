@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { ChevronLeft, ChevronRight, Maximize, Mic, MicOff, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Languages, Maximize, Mic, MicOff, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SlideView } from "@/components/slide-view";
+import { DEFAULT_LANGUAGE, LANGUAGES, languageOf } from "@/lib/languages";
 import { useDirector } from "@/lib/use-director";
 import { useSpeech } from "@/lib/use-speech";
 import { cn } from "@/lib/utils";
@@ -30,9 +31,27 @@ function useIdle(ms: number) {
   return idle;
 }
 
+const LANGUAGE_KEY = "live-slides:language";
+
 export function Stage() {
-  const director = useDirector("");
-  const speech = useSpeech(director.push);
+  const [language, setLanguage] = useState<string>(DEFAULT_LANGUAGE);
+  // La lingua scelta si ricorda tra una sessione e l'altra (solo in questo browser).
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(LANGUAGE_KEY);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- letta dopo l'idratazione, il server non la conosce
+      if (saved && LANGUAGES.some((l) => l.code === saved)) setLanguage(saved);
+    } catch {}
+  }, []);
+  const changeLanguage = useCallback((code: string) => {
+    setLanguage(code);
+    try {
+      localStorage.setItem(LANGUAGE_KEY, code);
+    } catch {}
+  }, []);
+
+  const director = useDirector("", languageOf(language).name);
+  const speech = useSpeech(director.push, language);
   const [started, setStarted] = useState(false);
   const [captions, setCaptions] = useState(true);
   const idle = useIdle(3000);
@@ -51,7 +70,7 @@ export function Stage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (e.code === "Space") {
         e.preventDefault();
         if (e.repeat) return; // tasto tenuto premuto: un solo toggle
@@ -111,6 +130,7 @@ export function Stage() {
                     <Mic className="size-4" />
                     Inizia a parlare
                   </Button>
+                  <LanguageSelect value={language} onChange={changeLanguage} className="h-12 rounded-md border border-border px-4" />
                   <span className="font-mono text-xs text-muted-foreground">
                     <Kbd>Spazio</Kbd> microfono · <Kbd>F</Kbd> schermo intero · <Kbd>←</Kbd>
                     <Kbd>→</Kbd> slide
@@ -194,6 +214,8 @@ export function Stage() {
                           : "In pausa"}
                 </div>
 
+                <LanguageSelect value={language} onChange={changeLanguage} className="h-9 rounded-full px-3" />
+
                 <div className="mx-1 h-5 w-px bg-border" />
 
                 <Button size="icon" variant="ghost" className="rounded-full" onClick={() => director.go(-1)} disabled={director.index <= 0} aria-label="Slide precedente">
@@ -227,6 +249,30 @@ export function Stage() {
         </AnimatePresence>
       </div>
     </MotionConfig>
+  );
+}
+
+/** Lingua del parlato: il browser riconosce una lingua alla volta, le slide si scrivono nella stessa. */
+function LanguageSelect({ value, onChange, className }: { value: string; onChange: (code: string) => void; className?: string }) {
+  return (
+    <label className={cn("flex items-center gap-2 font-mono text-xs text-muted-foreground hover:text-foreground", className)}>
+      <Languages className="size-4 shrink-0" />
+      <span className="sr-only">Lingua del parlato</span>
+      <select
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          e.target.blur(); // lo Spazio deve tornare al microfono, non riaprire il menu
+        }}
+        className="cursor-pointer appearance-none bg-transparent outline-none"
+      >
+        {LANGUAGES.map((l) => (
+          <option key={l.code} value={l.code} className="bg-card text-foreground">
+            {l.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 

@@ -26,7 +26,14 @@ function getCtor(): RecognitionCtor | null {
 
 const noopSubscribe = () => () => {};
 
-export function useSpeech(onFinal: (text: string) => void, lang = "it-IT") {
+// Nel parlato continuo Chrome chiude un risultato solo alle pause: senza pause il testo resta
+// "provvisorio" per decine di secondi. Ne inoltriamo la parte già stabile a blocchi, lasciando
+// fuori le ultime parole, che il riconoscitore corregge ancora.
+const UNSTABLE_TAIL = 4;
+const STREAM_WORDS = 8;
+
+/** onText riceve il parlato a blocchi, una volta sola: ai risultati finali e, nel parlato continuo, già durante. */
+export function useSpeech(onText: (text: string) => void, lang = "it-IT") {
   // null sul server, true/false nel browser.
   const supported = useSyncExternalStore<boolean | null>(
     noopSubscribe,
@@ -39,10 +46,10 @@ export function useSpeech(onFinal: (text: string) => void, lang = "it-IT") {
 
   const recRef = useRef<Recognition | null>(null);
   const wantRef = useRef(false);
-  const onFinalRef = useRef(onFinal);
+  const onTextRef = useRef(onText);
   useEffect(() => {
-    onFinalRef.current = onFinal;
-  }, [onFinal]);
+    onTextRef.current = onText;
+  }, [onText]);
 
   // Ogni avvio ha un numero di sessione: i callback di un'istanza vecchia vengono ignorati.
   // Senza questo, spegnere e riaccendere in fretta lasciava due riconoscitori attivi
@@ -78,6 +85,8 @@ export function useSpeech(onFinal: (text: string) => void, lang = "it-IT") {
       rec.continuous = true;
       rec.interimResults = true;
       let heardSomething = false;
+      // Parole già inoltrate per ogni risultato di questa istanza.
+      const sent = new Map<number, number>();
 
       rec.onresult = (e) => {
         if (session !== sessionRef.current) return;
@@ -89,8 +98,14 @@ export function useSpeech(onFinal: (text: string) => void, lang = "it-IT") {
           const r = e.results[i];
           const text = r[0].transcript.trim();
           if (!text) continue;
-          if (r.isFinal) onFinalRef.current(text);
-          else live += `${text} `;
+          const words = text.split(/\s+/);
+          const done = sent.get(i) ?? 0;
+          const upTo = r.isFinal ? words.length : words.length - UNSTABLE_TAIL;
+          if (upTo > done && (r.isFinal || upTo - done >= STREAM_WORDS)) {
+            onTextRef.current(words.slice(done, upTo).join(" "));
+            sent.set(i, upTo);
+          }
+          if (!r.isFinal) live += `${text} `;
         }
         setInterim(live.trim());
       };
@@ -144,6 +159,12 @@ export function useSpeech(onFinal: (text: string) => void, lang = "it-IT") {
     setListening(false);
     setInterim("");
   }, []);
+
+  // Cambio lingua mentre si ascolta: si riparte subito con la nuova lingua.
+  // (start cambia identità solo quando cambia la lingua.)
+  useEffect(() => {
+    if (wantRef.current) start();
+  }, [start]);
 
   useEffect(
     () => () => {
